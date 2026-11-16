@@ -2,16 +2,14 @@
 
 [简体中文](./README.zh-CN.md)
 
-A session-first TypeScript Agent SDK for both local Node.js processes and Node.js servers. It provides one API for multi-turn conversations, streaming tool execution, MCP, subagents, Skills, permissions, hooks, sandbox policies, structured output, and observability.
+A session-first TypeScript Agent SDK for local Node.js processes and for Node.js servers. One API covers multi-turn conversations, streaming tool execution, MCP, subagents, Skills, permissions, hooks, sandbox policies, structured output and observability.
 
 ## Requirements
 
 - Node.js 22.14.0 or later
-- An ESM project or ESM-capable build tool
+- An ESM project or an ESM-capable build tool; the package is ESM-only and does not support `require()`.
 
-The package is ESM-only and does not support CommonJS `require()`.
-
-## 5-Minute Quick Start
+## Quick start
 
 ```bash
 npm install @blade-ai/agent-sdk
@@ -22,188 +20,49 @@ Create `agent.mjs`:
 ```js
 import { createAgent } from '@blade-ai/agent-sdk';
 
-const apiKey = process.env.OPENAI_API_KEY;
-if (!apiKey) throw new Error('OPENAI_API_KEY is required');
-
 const agent = await createAgent({
   model: 'gpt-4o-mini',
-  apiKey,
-  filesystem: {
-    roots: [process.cwd()],
-    cwd: process.cwd(),
-  },
+  apiKey: process.env.OPENAI_API_KEY,
+  filesystem: { roots: [process.cwd()], cwd: process.cwd() },
 });
 
 const response = await agent.send(
   'Read package.json and summarize this project in three bullets',
 );
 
-for await (const chunk of response.textStream()) {
-  process.stdout.write(chunk);
-}
+for await (const chunk of response.textStream()) process.stdout.write(chunk);
 
 await agent.close();
 ```
-
-Run it:
 
 ```bash
 OPENAI_API_KEY=your-key node agent.mjs
 ```
 
-`createAgent()` defaults to OpenAI. Set `provider` and `baseUrl` for another
-provider. A `filesystem` option automatically selects the local runtime
-profile; without it, the server profile is used. Select either behavior
-explicitly with `profile: 'local' | 'server'`.
+`createAgent()` defaults to OpenAI; set `provider` and `baseUrl` for another provider. Passing `filesystem` selects the local runtime profile, otherwise the server profile is used; choose explicitly with `profile: 'local' | 'server'`. Common options stay at the top level, and infrastructure and policy options live under `advanced` (`permission`, `tokenBudget`, `skills`, `hooks`).
 
-Common options stay at the top level. Infrastructure and policy options live
-under `advanced`:
+Each `send()` returns one `AgentResponse`: `text()` for the full text, `textStream()` for deltas, `on(type, listener)` for selected events, or `stream()` for all typed events. Every view shares one execution and can replay events another view already saw.
 
-```ts
-const agent = await createAgent({
-  model: 'gpt-4o-mini',
-  apiKey,
-  temperature: 0.2,
-  systemPrompt: 'Be concise.',
-  advanced: {
-    permission: 'accept-edits',
-    tokenBudget: { maxTotalTokens: 100_000 },
-    skills: [
-      {
-        name: 'review',
-        description: 'Review code for correctness and risk',
-        content: 'Report findings by severity with file and line references.',
-        allowedTools: ['Read', 'Glob', 'Grep'],
-      },
-    ],
-  },
-});
-```
-
-Each `send()` returns one `AgentResponse`. Use `text()` for the complete text,
-`textStream()` for text deltas, `on(type, listener)` for selected events, or
-`stream()` for all typed events. Every view shares one underlying execution and
-can replay events already observed by another view.
-
-## Project Starters
-
-Generate a local Agent without PostgreSQL or Docker:
+## Project starters
 
 ```bash
-npm exec --yes --package=@blade-ai/agent-sdk@latest -- \
-  create-blade-agent my-agent --preset local --verify
+npm exec --yes --package=@blade-ai/agent-sdk@latest -- create-blade-agent my-agent --preset local --verify
+npm exec --yes --package=@blade-ai/agent-sdk@latest -- create-blade-agent my-agent --preset web
+npm exec --yes --package=@blade-ai/agent-sdk@latest -- create-blade-agent my-agent --preset production --verify
 ```
 
-Generate a Browser + AgentServer application (real tools, mid-run steering, and
-sessions that survive a restart under `.blade/`):
+`local` needs no PostgreSQL or Docker; `web` adds a Browser + AgentServer app whose sessions survive a restart under `.blade/`; `production` adds the PostgreSQL, Worker, Docker, approval and recovery topology. Add `--no-start` to skip opening the browser or `--skip-install` to only write files.
 
-```bash
-npm exec --yes --package=@blade-ai/agent-sdk@latest -- \
-  create-blade-agent my-agent --preset web
-```
+## Core capabilities
 
-In a terminal the server starts and opens the browser as soon as the install
-finishes; add `--no-start` to skip that, or `--verify` to run the nine-step
-smoke instead.
+- **Sessions**: the `createAgent()` facade and low-level `createSession()`, `resumeSession()`, `forkSession()` and `prompt()`.
+- **Steering and recovery**: durable `now`, `next` and `later` inputs with cancellation, lease-fenced execution ownership, worker handoff and reconnectable cursors.
+- **Streaming**: 17 typed events covering turns, content, reasoning, tools, usage, steering, results and errors.
+- **Providers and tools**: OpenAI, Anthropic, Azure OpenAI, Gemini, DeepSeek and OpenAI-compatible APIs; async tools, TypeBox schemas, MCP tools, capability-grouped built-ins and `blade-tool-*` packages.
+- **Extensibility and collaboration**: onion-style model/tool middleware, declarative plugins, foreground and background subagents, task tools and project Skills.
+- **Safety and runtime**: bounded model, tool and hook execution, permission modes, policy callbacks, path checks, optional OS sandboxes, workspace context, structured output, crash-safe transcripts, compaction, token budgets and traces.
 
-Generate the complete PostgreSQL, Worker, Docker, approval, and recovery
-topology:
-
-```bash
-npm exec --yes --package=@blade-ai/agent-sdk@latest -- \
-  create-blade-agent my-agent --preset production --verify
-```
-
-The longest installed smoke has a five-minute budget. Omit `--verify` to skip
-it, or use `--skip-install` to write files only.
-
-## Low-Level Session APIs
-
-Framework and runtime integrations can use `createSession()` directly:
-
-```ts
-import {
-  createSession as createNodeSession,
-  createServerSession,
-} from '@blade-ai/agent-sdk/advanced';
-```
-
-Both profiles share the Session API and protocol. They differ in where the
-process runs and what it may touch:
-
-| | `local` | `server` |
-|---|---------|----------|
-| Local file and Shell tools | Available once a `filesystem` capability is configured | Not registered implicitly; explicit data Skills get only the `Skill` loader |
-| `storagePath` | Backed by local JSONL persistence | Throws `ConfigError`: server Sessions need `sessionRepository` and `sessionEventStore` |
-| Default persistence | Local JSONL when `storagePath` is set | In memory unless you inject a repository |
-| Context and Skill discovery | Enabled | Disabled (`localDiscovery` is off) |
-
-Use the local profile for a local agent or CLI. Use the server profile when the
-runtime is a shared multi-tenant service and storage is injected explicitly.
-
-## Core Capabilities
-
-- Agent facade: `createAgent()` with required, common, and `advanced` option layers
-- Low-level Session lifecycle: `createSession()`, `resumeSession()`, `forkSession()`, and `prompt()`
-- Steerable requests: durable `now`, `next`, and `later` inputs with cancellation and pending-input inspection
-- Durable recovery: lease-fenced execution ownership, controlled worker handoff, safe Request/Turn rollover, explicit model/tool reconciliation, and reconnectable cursors
-- Execution plane: `AgentWorker`, the injectable `SessionRunner` contract, `SdkSessionRunner`, and `ExecutionHostSessionRunner`
-- Streaming: 17 typed events for turns, content, reasoning, tools, usage, steering, results, and errors
-- Providers: OpenAI, Anthropic, Azure OpenAI, Gemini, DeepSeek, and OpenAI-compatible APIs
-- Tools: async-function and AsyncGenerator authoring, TypeBox schemas, capability-grouped built-ins, MCP tools, typed progress/effects, and the `blade-tool-*` package convention
-- Extensibility: onion-style model/tool middleware and declarative plugins that bundle middleware, hooks, and tools
-- Collaboration: foreground and background subagents, task tools, and project Skills
-- Safety: bounded model, tool, and inline-hook execution, permission modes, policy callbacks, path checks, and optional OS sandbox integration
-- Runtime: optional workspace context, structured output, crash-safe local transcripts, context compaction, token budgets, and traces
-
-## Steer an Active Request
-
-`send()` returns an `InputSubmission`. While a request is active, choose when the new input should apply:
-
-```ts
-const current = await session.send('Analyze the repository');
-
-for await (const event of session.stream()) {
-  if (event.type === 'tool_use' && event.name === 'Bash') {
-    await session.send('Stop editing and only report findings', {
-      priority: 'now',
-      expectedRequestId: current.requestId,
-    });
-  }
-}
-```
-
-- `now`: interrupt the current cancellable step and steer immediately
-- `next`: apply at the next model or tool safe point
-- `later`: queue input for the next request
-
-Use `getPendingInputs()` and `cancelInput()` to manage accepted inputs.
-
-## Custom Tools
-
-Use a TypeBox schema with a regular async function for the common path. The return
-value is converted to a successful internal tool result:
-
-```ts
-import { defineTool } from '@blade-ai/agent-sdk';
-import Type from 'typebox';
-
-const weather = defineTool({
-  name: 'GetWeather',
-  description: 'Get the weather for a city',
-  parameters: Type.Object({ city: Type.String() }),
-  async execute({ city }) {
-    return { weather: `${city}: clear, 25 C` };
-  },
-});
-```
-
-`defineTool.execute` always returns JSON data. Throw an error to report failure;
-the SDK does not infer result semantics from returned object fields.
-
-## Permissions and Hooks
-
-New Agent integrations use one permission field:
+## Permissions and hooks
 
 ```ts
 const agent = await createAgent({
@@ -214,126 +73,32 @@ const agent = await createAgent({
       request.kind === 'readonly' ? 'allow' : 'ask',
     hooks: {
       PreToolUse: [
-        async (event) => {
-          console.log(event.toolName, event.toolInput);
-          return { action: 'continue' };
-        },
+        async (event) => ({ action: 'continue' }),
       ],
     },
   },
 });
 ```
 
-`advanced.hooks` contains in-process TypeScript callbacks for the eight Session
-hook events. The low-level `SessionOptions.permissionMode` and
-`permissionHandler` APIs remain available for runtime integrations.
+`advanced.hooks` holds in-process TypeScript callbacks for the eight Session hook events; the low-level `permissionMode` and `permissionHandler` options remain for runtime integrations.
 
-## Package Entry Points
+## Package entry points
 
 ```ts
 import { createAgent, defineTool } from '@blade-ai/agent-sdk';
 import { AgentClient } from '@blade-ai/agent-sdk/browser';
-import {
-  createSession,
-  createServerSession,
-  DockerExecutionHost,
-  type SessionRunner,
-} from '@blade-ai/agent-sdk/advanced';
-import {
-  AgentServer,
-  AgentWorker,
-} from '@blade-ai/agent-sdk/server/infra';
-import { PostgresRuntimeStore } from '@blade-ai/agent-sdk/server/postgres';
+import { createSession, createServerSession } from '@blade-ai/agent-sdk/advanced';
 ```
 
-- Root: `createAgent`, `defineTool`, middleware, model contracts, constants, and public types
-- `/browser`: browser-safe `AgentClient`, protocol contracts, and event parsers
-- `/protocol`: wire protocol schemas and parsers
-- `/server/infra`: `AgentServer`, `AgentWorker`, and Runtime Store contracts
-- `/advanced`: low-level local/server Sessions, `SessionRunner`, execution hosts, and Node adapters
-
-The former `/node`, `/server`, `/core`, `/model`, `/session`, `/middleware`,
-and `/tools` compatibility aliases have been removed. The optional PostgreSQL
-adapter lives at `/server/postgres`, so importing `/server/infra` does not
-require `pg`. Server and Worker telemetry are explicit interfaces; applications
-may connect them to any observability backend.
-
-Importing a server-only entry in a browser resolves to a stub that throws a clear runtime error.
-
-Run the complete browser-to-worker production topology locally with one command:
-
-```bash
-pnpm example:production
-```
-
-This starts PostgreSQL, `AgentServer`, `AgentWorker` running a real SDK
-Session, and an isolated Docker repository workspace with a browser approval
-step. See [Runnable golden paths](./examples/README.md).
-
-PostgreSQL, non-bundled provider adapters, and native Node enhancements are
-opt-in peers:
-
-```bash
-pnpm add pg                         # PostgresRuntimeStore from /server/postgres
-pnpm add @ai-sdk/anthropic          # provider: anthropic
-pnpm add fs-native-extensions        # cross-process Node JSONL locks
-```
-
-## Persistence and Workspace
-
-Sessions are ephemeral unless a read-side `SessionRepository` and write-side
-`SessionEventStore` are configured. A local Agent converts
-`advanced.storagePath` into one local JSONL storage
-implementation:
-
-```ts
-import { createAgent } from '@blade-ai/agent-sdk';
-
-const agent = await createAgent({
-  model,
-  apiKey,
-  profile: 'local',
-  filesystem: {
-    roots: [process.cwd()],
-    cwd: process.cwd(),
-  },
-  advanced: {
-    storagePath: '/var/lib/my-agent',
-  },
-});
-```
-
-The low-level `createServerSession()` never interprets `storagePath` as local
-persistence. Server applications must inject
-`sessionRepository` plus `sessionEventStore`, or configure one shared
-`runtimeStore`. See
-[Server Runtime](./docs/en/server-runtime.md) for the HTTP/SSE server,
-browser client, multi-tenant storage, idempotency, approvals, and telemetry.
-For multi-instance storage, see [Runtime Store](./docs/en/runtime-store.md).
-For worker coordination and crash recovery, see
-[Worker Runtime](./docs/en/worker-runtime.md).
-For container isolation, resource limits, checkpoints, and ephemeral
-credentials, see [Execution Host](./docs/en/execution-host.md).
-The ownership and boundary rules for public contracts are documented in
-[Type Architecture](./docs/en/type-architecture.md).
-
-The workspace is optional. Sessions and explicitly configured agents work without one, but local filesystem tools and project-level discovery require a filesystem-capable workspace.
+The root exports `createAgent`, `defineTool`, middleware and public types; `/browser` is a browser-safe client with protocol contracts; `/advanced` holds low-level local and server Sessions; `/server/infra` holds the server and worker runtime; and `/server/postgres` is the optional PostgreSQL adapter.
 
 ## Documentation
 
-- [English documentation](./docs/en/index.md)
+- [English documentation](./docs/en/index.md) · [中文文档](./docs/index.md)
 - [Middleware and plugins](./docs/en/middleware.md)
-- [Server Runtime](./docs/en/server-runtime.md)
-- [Runtime Store](./docs/en/runtime-store.md)
-- [Worker Runtime](./docs/en/worker-runtime.md)
-- [Execution Host](./docs/en/execution-host.md)
-- [Durable Event Store](./docs/en/durable-events.md)
-- [中文文档](./docs/index.md)
-- [Migrating to your own repository](./docs/en/migrating-to-your-repository.md)
-- [Runnable golden paths](./examples/README.md)
-- [Runtime benchmarks](./docs/en/runtime-benchmarks.md)
-- [English changelog](./CHANGELOG.md)
-- [中文更新日志](./CHANGELOG.zh-CN.md)
+- [Server runtime](./docs/en/server-runtime.md) · [Worker runtime](./docs/en/worker-runtime.md)
+- [Runnable golden paths](./examples/README.md) · [Runtime benchmarks](./docs/en/runtime-benchmarks.md)
+- [Changelog](./CHANGELOG.md) · [中文更新日志](./CHANGELOG.zh-CN.md)
 
 ## Development
 
@@ -346,43 +111,9 @@ pnpm run build
 pnpm run docs:build
 ```
 
-## Release Process
+## Releasing
 
-The released version comes from the Git tag, never from commit types. Every
-releasable change still adds a bilingual JSON fragment under `.changes/`:
-
-```json
-{
-  "type": "feature",
-  "en": "Add a user-facing capability.",
-  "zh-CN": "新增一项用户可见能力。"
-}
-```
-
-Use a unique kebab-case filename. Allowed types are `breaking`, `feature`,
-`fix`, `performance`, `refactor`, and `docs`; they select the changelog section,
-not the version.
-
-To publish, tag the commit on `main` and push that tag:
-
-```bash
-git tag v7.4.2
-git push origin v7.4.2
-```
-
-The release workflow then, from the tagged tree:
-
-1. checks out the tag it names and stamps that version into `package.json` **before** anything is built, so the bundle and the tarball manifest carry the released version rather than the previous one;
-2. validates fragments, lints, type-checks, builds, and tests the package and documentation;
-3. publishes exactly `v7.4.2` to npm with provenance — no other number can be produced — after checking that the built output really contains that version;
-4. records the version, both changelogs, and the consumed fragments in one `chore(release): 7.4.2` commit on `main`;
-5. creates the GitHub Release with the bilingual notes.
-
-Pushing to `main` no longer releases anything. Validate fragments with
-`pnpm run changelog:check`, and preview a release by creating the tag locally
-first and running `pnpm run release:dry --tag v7.4.2`.
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for contribution guidance.
+The version comes from the Git tag, never from commit types. Every releasable change adds a bilingual JSON fragment under `.changes/`, validated by `pnpm run changelog:check`. Tag `main` and push the tag and the release workflow stamps that version, checks the package and docs, publishes to npm with provenance, records the changelogs and creates the GitHub Release. See [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 
